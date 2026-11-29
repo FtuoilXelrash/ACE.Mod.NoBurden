@@ -1,13 +1,15 @@
 # NoBurden
 
 ![License](https://img.shields.io/badge/license-MIT-blue)
-![.NET](https://img.shields.io/badge/.NET-8.0-512BD4)
+![.NET](https://img.shields.io/badge/.NET-10.0-512BD4)
+![Version](https://img.shields.io/badge/version-1.1.0-2E7D32)
 ![ACE Version](https://img.shields.io/badge/ACE-compatible-green)
 
-A server mod for Asheron's Call Emulator (ACE) that disables encumbrance/burden mechanics for players at or below a configurable character level.
+A server mod for Asheron's Call Emulator (ACE) that disables encumbrance/burden mechanics for players below a configurable character level.
 
 ## Table of Contents
 
+- [Changes in 1.1.0](#changes-in-110)
 - [Overview](#overview)
 - [Features](#features)
 - [Configuration](#configuration)
@@ -19,15 +21,25 @@ A server mod for Asheron's Call Emulator (ACE) that disables encumbrance/burden 
 - [Technical Details](#technical-details)
 - [License](#license)
 
+## Changes in 1.1.0
+
+- Updated for current ACE: .NET 10 and Harmony 2.4.3
+- `ACE.Shared` is no longer needed; the mod uses ACE's built-in mod interface
+- `/noburden reload` reports a file that cannot be read instead of reporting success
+- A new level is applied only after it has been saved
+- Settings changes need `/noburden reload`; the file is no longer watched
+- ACRealms support removed
+- Existing `Settings.json` files continue to work
+
 ## Overview
 
 NoBurden is a Harmony-based mod that allows new or low-level players to carry items without encumbrance penalties. This is useful for servers that want to reduce the burden (pun intended) on new players during early progression.
 
-**Use case:** A new player at level 5 can carry as many items as they want without being burdened. Once they reach level 11 (default threshold is 10), burden mechanics apply normally.
+**Use case:** A new player at level 5 can carry as many items as they want without being burdened. Once they reach level 10 (the default threshold), burden mechanics apply normally.
 
 ## Features
 
-- ✅ **Dynamic burden prevention** - Players at or below the threshold carry unlimited items
+- ✅ **Dynamic burden prevention** - Players below the threshold carry unlimited items
 - ✅ **Zero encumbrance value** - Burden indicator never shows for protected players
 - ✅ **Level-up warning** - Red warning message when player crosses the threshold
 - ✅ **Admin commands** - In-game and console commands to manage settings (status, reload, limit, default)
@@ -47,11 +59,11 @@ The mod configuration is stored in `Settings.json`:
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
-| `BurdenThresholdLevel` | Long | 10 | Character level at which burden starts applying. Players at or below this level ignore encumbrance penalties. Set to 0 to disable the mod (burden applies to all players). |
+| `BurdenThresholdLevel` | Long | 10 | Character level at which burden starts applying. Players below this level ignore encumbrance penalties. Set to 0 to disable the mod (burden applies to all players). |
 
 ### Changing Settings at Runtime
 
-Edit `Settings.json` and the mod will automatically detect changes via file watcher. For manual reload:
+Edit `Settings.json`, then reload it. Changes are not applied until you do.
 
 **In-game (admin only):**
 ```
@@ -72,7 +84,7 @@ NoBurden settings reloaded. Burden threshold: 5 (was 10)
 
 ### Prerequisites
 
-- ACE Server (compatible with .NET 8.0 builds)
+- A current ACE Server built on .NET 10. Servers on .NET 8 need NoBurden 1.0.0
 - Mod support enabled in your ACE configuration
 - Write access to the MODS directory
 
@@ -92,8 +104,7 @@ NoBurden settings reloaded. Burden threshold: 5 (was 10)
 
 On server startup, you should see logs like:
 ```
-NoBurden started successfully!
-Burden disabled for characters level 5 and below
+NoBurden started. Burden is disabled for characters below level 10.
 ```
 
 In-game, admins can verify the mod is working:
@@ -113,7 +124,7 @@ Players below the configured level can carry unlimited items without encumbrance
 
 When leveling up and crossing the threshold, players see a red warning:
 ```
-WARNING: Your level has reached 50 you now suffer from the effects of burden!
+WARNING: Your level has reached 10 you now suffer from the effects of burden!
 (This effect may not be applied until the next time you log in.)
 ```
 
@@ -166,7 +177,7 @@ NoBurden - Current burden threshold: 10
 
 ##### `reload` - Reload from Settings.json
 **Usage:** `/noburden reload` or `noburden reload`
-**Description:** Reloads Settings.json from disk
+**Description:** Reloads Settings.json from disk. If the file cannot be read, the current level is kept and the error is shown
 
 **Output Examples:**
 ```
@@ -223,13 +234,14 @@ NoBurden - Current burden threshold: 10
 
 ### Requirements
 
-- .NET 8.0 SDK or later
+- .NET 10 SDK or later
 - Visual Studio 2022 or VS Code (optional)
-- NuGet packages: `ACEmulator.ACE.Shared` and `Lib.Harmony 2.3.3`
+- NuGet package: `Lib.Harmony 2.4.3`
+- A .NET 10 build of the ACE server. Set `ACEPath` in `NoBurden.csproj` to its `ACE.Server` output folder
 
 ### Build Output
 
-Compiled files are automatically copied to:
+The output folder is set by `OutputPath` in `NoBurden.csproj`:
 ```
 D:\DEV\ACE SERVER\ACHARD-TEST\MODS\NoBurden\
 ```
@@ -242,6 +254,7 @@ NoBurden/
 ├── NoBurden.csproj           # Project configuration
 ├── Mod.cs                    # Mod entry point
 ├── PatchClass.cs             # Harmony patches and commands
+├── Settings.cs               # Settings and file handling
 ├── GlobalUsings.cs           # Global using statements
 ├── Meta.json                 # Mod metadata
 ├── Settings.json             # Configuration file
@@ -254,8 +267,9 @@ NoBurden.dll                  # Compiled mod (output)
 
 | File | Purpose |
 |------|---------|
-| `Mod.cs` | Entry point - initializes the mod and patch class |
+| `Mod.cs` | Entry point - loads settings and applies the patches |
 | `PatchClass.cs` | All Harmony patches and admin commands |
+| `Settings.cs` | Settings, defaults, loading and saving |
 | `GlobalUsings.cs` | Global imports for ACE, Harmony, System namespaces |
 | `Meta.json` | Metadata for server mod manager (name, version, description) |
 | `Settings.json` | Runtime configuration, auto-created if missing |
@@ -264,14 +278,13 @@ NoBurden.dll                  # Compiled mod (output)
 
 ### .NET and Framework Versions
 
-- **Target:** .NET 8.0
-- **Harmony:** 2.3.3
-- **ACE.Shared:** 1.x via NuGet
-- **Realms Support:** Conditional compilation with `REALM` constant
+- **Target:** .NET 10.0
+- **Harmony:** 2.4.3
+- **Mod interface:** ACE built-in `IHarmonyMod`
 
 ### Dependencies
 
-- `ACEmulator.ACE.Shared` - ACE server types and utilities
+- ACE server assemblies - referenced from your server build
 - `Lib.Harmony` - Runtime method patching library
 - `.NET System libraries` - Standard .NET functionality
 
@@ -313,5 +326,5 @@ For issues or questions:
 
 ---
 
-**NoBurden v1.0** - Made for ACE Emulator
-Last Updated: November 2025
+**NoBurden v1.1.0** - Made for ACE Emulator
+Last Updated: November 2026

@@ -5,8 +5,6 @@ global using ACE.Server.Network;
 global using ACE.Server.Network.GameMessages.Messages;
 global using ACE.Server.WorldObjects;
 
-global using ACE.Shared.Mods;
-
 global using HarmonyLib;
 
 global using System.IO;

@@ -2,80 +2,31 @@
 namespace NoBurden;
 
 [HarmonyPatch]
-public class PatchClass(BasicMod mod, string settingsName = "Settings.json") : BasicPatch<Settings>(mod, settingsName)
+public static class PatchClass
 {
-    /// <summary>
-    /// Thread-local storage for capturing player level before UpdateXpAndLevel executes.
-    /// This allows Prefix and Postfix to communicate without a persistent cache.
-    /// </summary>
-    [ThreadStatic]
-    private static long? CapturedLevelBeforeUpdate = null;
+    private const int UnlimitedCapacity = 10000000;
 
-    /// <summary>
-    /// Cached threshold to avoid repeated Settings access in hot paths.
-    /// Updated whenever settings are reloaded.
-    /// </summary>
-    public static long CachedThreshold = 10;
+    private static Settings settings = new();
 
-    /// <summary>
-    /// Static reference to the instance so static command handlers can access SettingsContainer
-    /// </summary>
-    private static PatchClass? Instance = null;
+    private static string settingsPath = "";
 
-    public override Task OnStartSuccess()
+    public static long Threshold => settings.BurdenThresholdLevel;
+
+    public static void LoadSettings(string modFolder)
     {
-        // Store instance reference for static command handlers
-        Instance = this;
+        settingsPath = Path.Combine(modFolder, Settings.FileName);
+        settings = new Settings();
 
-        // Assign Settings from SettingsContainer to make it available throughout the class
-        Settings = SettingsContainer.Settings;
-
-        // Cache the threshold for fast access in patches
-        CachedThreshold = Settings.BurdenThresholdLevel;
-
-        ModManager.Log($"NoBurden started successfully!");
-        ModManager.Log($"Burden disabled for characters level {CachedThreshold} and below");
-
-        return Task.CompletedTask;
-    }
-
-    public override void Stop()
-    {
-        base.Stop();
-        ModManager.Log($"NoBurden stopped!");
-    }
-
-    /// <summary>
-    /// Instance method that reloads settings from disk.
-    /// The framework handles file watching, but this allows manual reload via command.
-    /// </summary>
-    public void ReloadSettings()
-    {
         try
         {
-            // Use framework's standard settings path
-            var settingsPath = Path.Combine(Mod.Instance.ModPath, "Settings.json");
-
-            if (!File.Exists(settingsPath))
-            {
-                ModManager.Log($"Settings.json not found at: {settingsPath}");
-                return;
-            }
-
-            // Read the file with proper sharing
-            using (var fileStream = new FileStream(settingsPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-            {
-                var newSettings = JsonSerializer.DeserializeAsync<Settings>(fileStream).Result;
-                if (newSettings != null)
-                {
-                    Settings = newSettings;
-                    CachedThreshold = Settings.BurdenThresholdLevel;
-                }
-            }
+            if (File.Exists(settingsPath))
+                settings = Settings.Load(settingsPath);
+            else
+                settings.Save(settingsPath);
         }
         catch (Exception ex)
         {
-            ModManager.Log($"Error reloading NoBurden settings: {ex.Message}");
+            ModManager.Log($"Error loading NoBurden settings, using defaults: {ex.Message}", ModManager.LogLevel.Error);
         }
     }
 
@@ -91,12 +42,6 @@ public class PatchClass(BasicMod mod, string settingsName = "Settings.json") : B
     [CommandHandler("noburden", AccessLevel.Admin, CommandHandlerFlag.None, -1, "Manage NoBurden settings", "status|reload|limit <level>|default")]
     public static void HandleNoBurdenCommand(Session session, params string[] parameters)
     {
-        if (Instance == null)
-        {
-            SendMessage(session, "NoBurden mod not properly initialized.", ChatMessageType.Broadcast);
-            return;
-        }
-
         // Show help and status if no parameters
         if (parameters.Length == 0)
         {
@@ -105,7 +50,7 @@ public class PatchClass(BasicMod mod, string settingsName = "Settings.json") : B
             return;
         }
 
-        var subcommand = parameters[0].ToLower();
+        var subcommand = parameters[0].ToLowerInvariant();
 
         switch (subcommand)
         {
@@ -122,7 +67,7 @@ public class PatchClass(BasicMod mod, string settingsName = "Settings.json") : B
                 break;
 
             case "default":
-                HandleDefaultCommand(session);
+                SetThreshold(session, Settings.DefaultThreshold, "NoBurden threshold reset to default");
                 break;
 
             default:
@@ -137,26 +82,31 @@ public class PatchClass(BasicMod mod, string settingsName = "Settings.json") : B
         SendMessage(session, "/noburden status - Show current threshold", ChatMessageType.Broadcast);
         SendMessage(session, "/noburden reload - Reload from Settings.json", ChatMessageType.Broadcast);
         SendMessage(session, "/noburden limit <level> - Set threshold level", ChatMessageType.Broadcast);
-        SendMessage(session, "/noburden default - Reset to default (10)", ChatMessageType.Broadcast);
+        SendMessage(session, $"/noburden default - Reset to default ({Settings.DefaultThreshold})", ChatMessageType.Broadcast);
     }
 
     private static void HandleStatusCommand(Session session)
     {
-        var message = $"NoBurden - Current burden threshold: {CachedThreshold}";
+        var message = $"NoBurden - Current burden threshold: {Threshold}";
         SendMessage(session, message, ChatMessageType.CombatEnemy);
     }
 
     private static void HandleReloadCommand(Session session)
     {
-        var oldThreshold = CachedThreshold;
-        Instance?.ReloadSettings();
+        var oldThreshold = Threshold;
 
-        var feedback = $"NoBurden settings reloaded. Burden threshold: {CachedThreshold}";
-        if (oldThreshold != CachedThreshold)
-            feedback += $" (was {oldThreshold})";
+        try
+        {
+            settings = Settings.Load(settingsPath);
+        }
+        catch (Exception ex)
+        {
+            SendMessage(session, $"Error reloading settings: {ex.Message}", ChatMessageType.Broadcast);
+            ModManager.Log($"Error reloading NoBurden settings: {ex.Message}", ModManager.LogLevel.Error);
+            return;
+        }
 
-        SendMessage(session, feedback, ChatMessageType.CombatEnemy);
-        ModManager.Log(feedback);
+        Report(session, "NoBurden settings reloaded. Burden threshold", oldThreshold);
     }
 
     private static void HandleLimitCommand(Session session, params string[] parameters)
@@ -179,68 +129,39 @@ public class PatchClass(BasicMod mod, string settingsName = "Settings.json") : B
             return;
         }
 
-        var oldThreshold = CachedThreshold;
-
-        // Update settings object and cache
-        PatchClass.Settings.BurdenThresholdLevel = newLevel;
-        CachedThreshold = newLevel;
-
-        // Save to Settings.json
-        try
-        {
-            var settingsPath = Path.Combine(Mod.Instance.ModPath, "Settings.json");
-            using (var fileStream = new FileStream(settingsPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))
-            {
-                JsonSerializer.SerializeAsync(fileStream, PatchClass.Settings, new JsonSerializerOptions { WriteIndented = true }).Wait();
-            }
-
-            var feedback = $"NoBurden burden threshold updated: {newLevel}";
-            if (oldThreshold != newLevel)
-                feedback += $" (was {oldThreshold})";
-
-            SendMessage(session, feedback, ChatMessageType.CombatEnemy);
-            ModManager.Log(feedback);
-        }
-        catch (Exception ex)
-        {
-            PatchClass.Settings.BurdenThresholdLevel = oldThreshold;
-            CachedThreshold = oldThreshold;
-            SendMessage(session, $"Error saving settings: {ex.Message}", ChatMessageType.Broadcast);
-            ModManager.Log($"Error saving NoBurden settings: {ex.Message}");
-        }
+        SetThreshold(session, newLevel, "NoBurden burden threshold updated");
     }
 
-    private static void HandleDefaultCommand(Session session)
+    private static void SetThreshold(Session session, long newLevel, string description)
     {
-        var oldThreshold = CachedThreshold;
-        const long defaultLevel = 10;
-
-        PatchClass.Settings.BurdenThresholdLevel = defaultLevel;
-        CachedThreshold = defaultLevel;
+        var oldThreshold = Threshold;
+        var updated = new Settings { BurdenThresholdLevel = newLevel };
 
         // Save to Settings.json
         try
         {
-            var settingsPath = Path.Combine(Mod.Instance.ModPath, "Settings.json");
-            using (var fileStream = new FileStream(settingsPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))
-            {
-                JsonSerializer.SerializeAsync(fileStream, PatchClass.Settings, new JsonSerializerOptions { WriteIndented = true }).Wait();
-            }
-
-            var feedback = $"NoBurden threshold reset to default: {defaultLevel}";
-            if (oldThreshold != defaultLevel)
-                feedback += $" (was {oldThreshold})";
-
-            SendMessage(session, feedback, ChatMessageType.CombatEnemy);
-            ModManager.Log(feedback);
+            updated.Save(settingsPath);
         }
         catch (Exception ex)
         {
-            PatchClass.Settings.BurdenThresholdLevel = oldThreshold;
-            CachedThreshold = oldThreshold;
             SendMessage(session, $"Error saving settings: {ex.Message}", ChatMessageType.Broadcast);
-            ModManager.Log($"Error resetting NoBurden settings: {ex.Message}");
+            ModManager.Log($"Error saving NoBurden settings: {ex.Message}", ModManager.LogLevel.Error);
+            return;
         }
+
+        settings = updated;
+
+        Report(session, description, oldThreshold);
+    }
+
+    private static void Report(Session session, string description, long oldThreshold)
+    {
+        var feedback = $"{description}: {Threshold}";
+        if (oldThreshold != Threshold)
+            feedback += $" (was {oldThreshold})";
+
+        SendMessage(session, feedback, ChatMessageType.CombatEnemy);
+        ModManager.Log(feedback);
     }
 
     private static void SendMessage(Session session, string message, ChatMessageType messageType)
@@ -261,9 +182,9 @@ public class PatchClass(BasicMod mod, string settingsName = "Settings.json") : B
     [HarmonyPostfix]
     public static void Patch_GetEncumbranceCapacity(Player __instance, ref int __result)
     {
-        if (__instance.Level < CachedThreshold)
+        if (__instance.IsBurdenIgnored())
         {
-            __result = 10000000;  // Return effectively unlimited capacity
+            __result = UnlimitedCapacity;  // Return effectively unlimited capacity
         }
     }
 
@@ -278,7 +199,7 @@ public class PatchClass(BasicMod mod, string settingsName = "Settings.json") : B
     {
         if (value.HasValue && __instance is Player player)
         {
-            if (player.Level < CachedThreshold)
+            if (player.IsBurdenIgnored())
             {
                 value = 0;  // Zero out burden for low-level players
             }
@@ -288,14 +209,13 @@ public class PatchClass(BasicMod mod, string settingsName = "Settings.json") : B
     // ===== PATCH 3: UpdateXpAndLevel Prefix - Capture Level Before =====
     /// <summary>
     /// Prefix for UpdateXpAndLevel() captures player level BEFORE the method runs.
-    /// Stores in thread-local variable for use in Postfix.
     /// </summary>
     [HarmonyPatch(typeof(Player), "UpdateXpAndLevel")]
     [HarmonyPrefix]
-    public static void Patch_UpdateXpAndLevel_Prefix(Player __instance)
+    public static void Patch_UpdateXpAndLevel_Prefix(Player __instance, out int __state)
     {
         // Capture the level before UpdateXpAndLevel runs
-        CapturedLevelBeforeUpdate = __instance.Level ?? 1;
+        __state = __instance.Level ?? 1;
     }
 
     // ===== PATCH 4: UpdateXpAndLevel Postfix - Detect Level-Up =====
@@ -305,16 +225,12 @@ public class PatchClass(BasicMod mod, string settingsName = "Settings.json") : B
     /// </summary>
     [HarmonyPatch(typeof(Player), "UpdateXpAndLevel")]
     [HarmonyPostfix]
-    public static void Patch_UpdateXpAndLevel_Postfix(Player __instance)
+    public static void Patch_UpdateXpAndLevel_Postfix(Player __instance, int __state)
     {
-        var startingLevel = CapturedLevelBeforeUpdate ?? (__instance.Level ?? 1);
         var currentLevel = __instance.Level ?? 1;
 
-        // Clear the thread-local after use
-        CapturedLevelBeforeUpdate = null;
-
         // Check if we crossed the burden threshold (exact same logic as custom server code)
-        if (startingLevel < CachedThreshold && currentLevel >= CachedThreshold)
+        if (__state < Threshold && currentLevel >= Threshold)
         {
             // Send warning message immediately (just like in custom server code)
             __instance.Session?.Network.EnqueueSend(new GameMessageSystemChat(
@@ -338,17 +254,6 @@ public static class NoBurdenHelpers
     /// </summary>
     public static bool IsBurdenIgnored(this Player player)
     {
-        return player.Level < PatchClass.CachedThreshold;
+        return player.Level < PatchClass.Threshold;
     }
-}
-
-public class Settings
-{
-    /// <summary>
-    /// The character level at which burden will start to apply.
-    /// Players at or below this level ignore encumbrance mechanics.
-    /// Default: 10 (burden applies at level 11 and above)
-    /// Set to 0 for retail behavior (burden applies at all levels)
-    /// </summary>
-    public long BurdenThresholdLevel { get; set; } = 10;
 }
